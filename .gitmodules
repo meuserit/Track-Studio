@@ -1,11 +1,11 @@
 [submodule "MapStudio.UI"]
 	path = MapStudio.UI
-	url = https://github.com/MapStudioProject/MapStudio.UI
-	branch = TrackStudioVersion
+	url = https://github.com/meuserit/MapStudio.UI
+	branch = mcp-dialog-hook
 [submodule "GLFrameworkEngine"]
 	path = GLFrameworkEngine
-	url = https://github.com/MapStudioProject/GLFrameworkEngine
-	branch = TrackStudioVer
+	url = https://github.com/meuserit/GLFrameworkEngine
+	branch = mcp-server
 [submodule "Toolbox.Core"]
 	path = Toolbox.Core
 	url = https://github.com/KillzXGaming/Toolbox.Core
