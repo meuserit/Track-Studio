@@ -50,8 +50,25 @@ namespace TrackStudio
         public MainWindow(Program.Arguments arguments)
         {
             _arguments = arguments;
+            Instance = this;
             Init();
         }
+
+        #region MCP server access
+
+        internal static MainWindow Instance;
+
+        internal List<Workspace> McpWorkspaces => Workspaces;
+        internal GlobalSettings McpGlobalSettings => GlobalSettings;
+        internal List<MenuItem> McpMenuItems => MenuItems;
+        internal bool McpLoaded => loaded;
+
+        internal void McpLoadFile(string filePath) => LoadFileFormat(filePath);
+        internal void McpCreateNew(string name, Type editor) => CreateNewProject(name, editor);
+        internal void McpRemoveWorkspaces(List<Workspace> workspaces) => RemoveWorkspaces(workspaces);
+        internal void McpAddRecentProject(string folder) => RecentFileHandler.SaveRecentFile(folder, "RecentProjects.txt", this.RecentProjects);
+
+        #endregion
 
         public override void OnLoad()
         {
@@ -267,6 +284,13 @@ namespace TrackStudio
             {
                 AboutWindow.Opened = !AboutWindow.Opened;
             }));
+            if (Mcp.McpServer.Instance != null)
+            {
+                //The address an AI assistant connects to. Clicking copies it.
+                string url = Mcp.McpServer.Instance.Url;
+                helpMenu.MenuItems.Add(new MenuItem(""));
+                helpMenu.MenuItems.Add(new MenuItem($"MCP Server: {url}", () => { Clipboard.SetText(url); }));
+            }
             helpMenu.MenuItems.Add(new MenuItem(""));
             helpMenu.MenuItems.Add(new MenuItem("DONATE", WebUtil.OpenDonation));
 

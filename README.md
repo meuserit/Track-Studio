@@ -38,6 +38,9 @@ A powerful MK8 map editor for creating and editing track models, objects, paths 
 - Bfres material presets in tool. These dump from your provided game path.
 - Bfres material animation editing (skeleton, shader param and texture).
 
+### MCP server
+- A built-in [MCP](https://modelcontextprotocol.io) server lets an AI client work in the running editor: open and save courses, place objects, paths and areas, run menu items and look at the viewport. See [MCP.md](MCP.md).
+
 ## Guides & Tutorial
 
 Check out the usage docs [here](https://mapstudioproject.github.io/TrackStudioDocs/index.html)

@@ -20,6 +20,14 @@ namespace TrackStudio
 
         static void Main(string[] args)
         {
+            //Connects a client that speaks MCP over stdio to the server inside the running editor.
+            //Nothing else may write to the standard output in this mode.
+            if (args.Contains("--mcp-stdio"))
+            {
+                Mcp.McpStdioBridge.Run(args);
+                return;
+            }
+
             //Set global for method that compiles during debug building.
             IsDebugCheck(ref IS_DEBUG);
 
@@ -40,6 +48,12 @@ namespace TrackStudio
 
             //Global variables across the application
             InitRuntime();
+            //The MCP server, so an AI assistant can use the editor. Tool calls run on this thread.
+            if (argumentHandle.McpPort > 0)
+            {
+                Mcp.McpDispatcher.Init();
+                Mcp.McpServer.Start(argumentHandle.McpPort);
+            }
             //Reload the language keys
             TranslationSource.Instance.Reload();
             //Initiate the texture resource creator for making texture instances from STGenericTexture.
@@ -48,7 +62,7 @@ namespace TrackStudio
             GraphicsMode mode = new GraphicsMode(new ColorFormat(32), 24, 8, 1, new ColorFormat(32), 2, false);
             var asssemblyVersion = GetRepoCompileDate(Runtime.ExecutableDir);
 
-            var wnd = new UIFramework.Framework(new MainWindow(argumentHandle), mode, asssemblyVersion);
+            var wnd = new Mcp.McpFramework(new MainWindow(argumentHandle), mode, asssemblyVersion);
             if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
                 wnd.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
             else if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
@@ -112,8 +126,12 @@ namespace TrackStudio
             Console.WriteLine($"Args : {string.Join("", args)}");
 
             Arguments argumentHandle = new Arguments();
+            argumentHandle.McpPort = Mcp.McpStdioBridge.GetPort(args);
             foreach (var arg in args)
             {
+                //Run without the MCP server
+                if (arg == "--no-mcp")
+                    argumentHandle.McpPort = 0;
                 //Autmatically load files that are input into the command line.
                 if (File.Exists(arg))
                     argumentHandle.FileInput.Add(arg);
@@ -177,6 +195,11 @@ namespace TrackStudio
             public List<string> FileInput = new List<string>();
 
             public bool SkipWindow = false;
+
+            /// <summary>
+            /// The port of the MCP server on this computer. 0 turns the server off.
+            /// </summary>
+            public int McpPort = Mcp.McpServer.DEFAULT_PORT;
         }
     }
 }
