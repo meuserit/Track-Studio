@@ -52,7 +52,7 @@ namespace TrackStudio.Mcp
 
             AddBackground("gis_export_model", "Makes the model of the imported roads: a band along each road as wide as the road, on flat ground or following the heights. " +
                 "Writes <name>.dae and a small texture per material. The .dae serves as the course model and as the source of the collision. Then: new_file with model_path set to the .dae, " +
-                "invoke_menu 'Import Texture' on the node course_model.szs/Textures once per texture file (the file as dialog answer, then dialog_respond), import_collision with the .dae, and gis_add_route_paths. " +
+                "import_textures with the texture files, import_collision with the .dae, and gis_add_route_paths. " +
                 "The scale is an estimate to adjust: by default 20 game units per metre, and roads 2.5 times as wide as in reality, as karts need room.",
                 Schema("out_dir!:string:The folder to write the files to.",
                        "name:string:The name of the files. Default gis_course.",
@@ -355,77 +355,85 @@ namespace TrackStudio.Mcp
             }
         }
 
+        /// <summary>
+        /// What the tools that make a model have in common: the roads to make, the route, where to write, and the scale and origin of the course.
+        /// </summary>
+        static List<GisRoad> ReadExport(GisDataset data, JObject args, out GisRoute route, out string folder, out string name)
+        {
+            double units = (double?)args["units_per_meter"] ?? 20;
+            double widthScale = (double?)args["width_scale"] ?? 2.5;
+            double elevationScale = (double?)args["elevation_scale"] ?? 1;
+            if (units <= 0 || units > 1000 || widthScale <= 0 || widthScale > 50)
+                throw new McpException("units_per_meter and width_scale must be above 0.");
+
+            name = (string)args["name"] ?? "gis_course";
+            if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name.Length == 0)
+                throw new McpException("name is not a file name.");
+            folder = Path.GetFullPath((string)args["out_dir"]);
+
+            route = ReadRoute(data, args);
+            IEnumerable<GisRoad> roads = data.Roads;
+            if (args["kinds"] is JArray kinds)
+            {
+                var wanted = kinds.Select(x => ((string)x).ToLowerInvariant()).ToList();
+                roads = roads.Where(x => wanted.Contains(x.Kind));
+            }
+
+            //The origin, before anything is measured in the course.
+            string origin = ((string)args["origin"] ?? (route != null ? "route_start" : "center")).Trim().ToLowerInvariant();
+            if (origin == "route_start")
+            {
+                if (route == null)
+                    throw new McpException("origin route_start needs a route.");
+                data.OriginLat = route.Points[0].Lat;
+                data.OriginLon = route.Points[0].Lon;
+            }
+            else if (origin == "center")
+                data.CenterOrigin();
+            else
+                throw new McpException("origin is center or route_start.");
+
+            if (args["corridor_m"] != null)
+            {
+                if (route == null)
+                    throw new McpException("corridor_m needs a route.");
+                var way = route; //A lambda cannot take an out parameter.
+                double corridor = Math.Max(0, (double)args["corridor_m"]);
+
+                //The route itself, and the roads near it.
+                var onRoute = new HashSet<long>(way.Points.Select(x => x.Key));
+                var dense = GisRouter.Resample(way, 15).Points.Select(x => { data.Project(x, out double px, out double pz); return new[] { px, pz }; }).ToList();
+                roads = roads.Where(road =>
+                {
+                    int shared = road.Points.Count(p => onRoute.Contains(p.Key));
+                    if (shared >= 2)
+                        return true;
+                    if (corridor <= 0)
+                        return false;
+                    return road.Points.Any(p =>
+                    {
+                        data.Project(p, out double px, out double pz);
+                        return dense.Any(d => (d[0] - px) * (d[0] - px) + (d[1] - pz) * (d[1] - pz) <= corridor * corridor);
+                    });
+                });
+            }
+
+            var selected = roads.ToList();
+            if (selected.Count == 0)
+                throw new McpException("No roads are left to make a model of.");
+
+            data.UnitsPerMeter = units;
+            data.WidthScale = widthScale;
+            data.ElevationScale = elevationScale;
+            return selected;
+        }
+
         static object GisExportModel(JObject args)
         {
             lock (GisLock)
             {
                 var data = GisData();
-
-                double units = (double?)args["units_per_meter"] ?? 20;
-                double widthScale = (double?)args["width_scale"] ?? 2.5;
-                double elevationScale = (double?)args["elevation_scale"] ?? 1;
-                if (units <= 0 || units > 1000 || widthScale <= 0 || widthScale > 50)
-                    throw new McpException("units_per_meter and width_scale must be above 0.");
-
-                string name = (string)args["name"] ?? "gis_course";
-                if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name.Length == 0)
-                    throw new McpException("name is not a file name.");
-                string folder = Path.GetFullPath((string)args["out_dir"]);
-
-                var route = ReadRoute(data, args);
-                IEnumerable<GisRoad> roads = data.Roads;
-                if (args["kinds"] is JArray kinds)
-                {
-                    var wanted = kinds.Select(x => ((string)x).ToLowerInvariant()).ToList();
-                    roads = roads.Where(x => wanted.Contains(x.Kind));
-                }
-
-                //The origin, before anything is measured in the course.
-                string origin = ((string)args["origin"] ?? (route != null ? "route_start" : "center")).Trim().ToLowerInvariant();
-                if (origin == "route_start")
-                {
-                    if (route == null)
-                        throw new McpException("origin route_start needs a route.");
-                    data.OriginLat = route.Points[0].Lat;
-                    data.OriginLon = route.Points[0].Lon;
-                }
-                else if (origin == "center")
-                    data.CenterOrigin();
-                else
-                    throw new McpException("origin is center or route_start.");
-
-                if (args["corridor_m"] != null)
-                {
-                    if (route == null)
-                        throw new McpException("corridor_m needs a route.");
-                    double corridor = Math.Max(0, (double)args["corridor_m"]);
-
-                    //The route itself, and the roads near it.
-                    var onRoute = new HashSet<long>(route.Points.Select(x => x.Key));
-                    var dense = GisRouter.Resample(route, 15).Points.Select(x => { data.Project(x, out double px, out double pz); return new[] { px, pz }; }).ToList();
-                    roads = roads.Where(road =>
-                    {
-                        int shared = road.Points.Count(p => onRoute.Contains(p.Key));
-                        if (shared >= 2)
-                            return true;
-                        if (corridor <= 0)
-                            return false;
-                        return road.Points.Any(p =>
-                        {
-                            data.Project(p, out double px, out double pz);
-                            return dense.Any(d => (d[0] - px) * (d[0] - px) + (d[1] - pz) * (d[1] - pz) <= corridor * corridor);
-                        });
-                    });
-                }
-
-                var selected = roads.ToList();
-                if (selected.Count == 0)
-                    throw new McpException("No roads are left to make a model of.");
-
-                data.UnitsPerMeter = units;
-                data.WidthScale = widthScale;
-                data.ElevationScale = elevationScale;
-
+                var selected = ReadExport(data, args, out var route, out string folder, out string name);
                 var parts = GisMesh.Build(data, selected, (bool?)args["ground"] != false, (double?)args["ground_margin_m"] ?? 50);
                 if (parts.Count == 0)
                     throw new McpException("The roads gave no triangles.");
@@ -445,11 +453,11 @@ namespace TrackStudio.Mcp
                     ["textures"] = new JArray(parts.Select(x => x.Material).Distinct().Select(x => Path.Combine(folder, "gis_" + x.ToLowerInvariant() + ".png"))),
                     ["bounds_min"] = new JArray(Round(all.Min(p => p[0])), Round(all.Min(p => p[1])), Round(all.Min(p => p[2]))),
                     ["bounds_max"] = new JArray(Round(all.Max(p => p[0])), Round(all.Max(p => p[1])), Round(all.Max(p => p[2]))),
-                    ["units_per_meter"] = units,
-                    ["width_scale"] = widthScale,
+                    ["units_per_meter"] = data.UnitsPerMeter,
+                    ["width_scale"] = data.WidthScale,
                     ["origin"] = new JArray(data.OriginLat, data.OriginLon),
                     ["flat"] = !selected.SelectMany(x => x.Points).All(x => x.Ele.HasValue),
-                    ["next"] = "new_file with model_path = model; invoke_menu node course_model.szs/Textures path 'Import Texture' with dialogs [texture] and then dialog_respond ok, once per texture; import_collision with path = model; gis_add_route_paths.",
+                    ["next"] = "new_file with model_path = model; import_textures with files = textures; import_collision with path = model; gis_add_route_paths.",
                 };
                 if (route != null)
                     result["route"] = RouteInfo(data, route);
@@ -459,7 +467,10 @@ namespace TrackStudio.Mcp
 
         static object GisAddRoutePaths(JObject args)
         {
-            lock (GisLock)
+            //This runs on the UI thread: an import that downloads must not freeze the editor.
+            if (!System.Threading.Monitor.TryEnter(GisLock, 1000))
+                throw new McpException("An import or export of GIS data is still running. Try again when it is done.");
+            try
             {
                 var data = GisData();
                 var route = ReadRoute(data, args) ?? throw new McpException("Give road or waypoints.");
@@ -491,6 +502,7 @@ namespace TrackStudio.Mcp
 
                 var tools = (args["tools"] as JArray)?.Select(x => (string)x).ToList() ?? new List<string>() { "Lap Paths", "Enemy Paths", "Item Paths" };
                 var made = new JObject();
+                int every = Math.Max(2, count / 12);
                 foreach (string tool in tools)
                 {
                     bool lap = tool.IndexOf("lap", StringComparison.OrdinalIgnoreCase) >= 0;
@@ -511,6 +523,9 @@ namespace TrackStudio.Mcp
                             ["position"] = position,
                             ["scale"] = new JArray(Round(width), 600, 25),
                             ["rotation"] = new JArray(0, Round(headings[i], 2), 0),
+                            //The first point counts the laps. Numbered ones after it, from 1, must be passed for a lap to count.
+                            ["properties"] = i == 0 ? new JObject() { ["LapCheck"] = 0 }
+                                : i % every == 0 && i + every / 2 < count ? new JObject() { ["CheckPoint"] = i / every } : new JObject(),
                         });
                     }
 
@@ -540,6 +555,10 @@ namespace TrackStudio.Mcp
 
                 UpdateViewport();
                 return result;
+            }
+            finally
+            {
+                System.Threading.Monitor.Exit(GisLock);
             }
         }
     }

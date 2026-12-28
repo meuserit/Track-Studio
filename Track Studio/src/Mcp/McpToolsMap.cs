@@ -62,7 +62,7 @@ namespace TrackStudio.Mcp
             Add("import_collision", "Makes the collision of the course from a model file (.obj, .dae, .fbx), in place of the collision there is. " +
                 "Each material of the model gets a collision attribute: what the surface is to a kart (0 road, 2 bumpy road, 4 slippery, 6 sand offroad, 8 offroad, 10 booster, 17 invisible wall, 56 not solid, 60 water).",
                 Schema("path!:string:The full path of the model file.",
-                       "attributes:object:The attribute of each material, by material name: {\"Road\": 0, \"Ground\": 8}. Default: 0 (road), and 8 (offroad) for a material named Ground.",
+                       "attributes:object:The attribute of each material, by material name: {\"Road\": 0, \"Ground\": 8}. Default: by the name of the material: 8 (offroad) for Ground, 19 (wall) for Wall, else 0 (road).",
                        "by_meshes:boolean:Give the attributes by mesh name in place of material name. Default false."), ImportCollision);
 
             Add("get_course_data", "The data of the course as it would be saved to the byaml: the course settings and every list (Objs, Areas, EnemyPaths, LapPaths, IntroCameras ...). " +
@@ -436,11 +436,6 @@ namespace TrackStudio.Mcp
                         created.Transform.Scale = ToVec(point.Options["scale"], "scale");
                     if (point.Options["rotation"] != null)
                         created.Transform.RotationEulerDegrees = ToVec(point.Options["rotation"], "rotation");
-                    if (point.Options["properties"] is JObject properties && created.UINode.Tag != null)
-                    {
-                        foreach (var property in properties)
-                            McpJson.Assign(created.UINode.Tag, property.Key, property.Value);
-                    }
                 }
                 created.Transform.UpdateMatrix(true);
 
@@ -464,6 +459,24 @@ namespace TrackStudio.Mcp
                 tool.ReloadEditor();
             }
 
+            //Last, as the points of the grouped paths get their data with the tree.
+            for (int i = 0; i < added.Count; i++)
+            {
+                if (points[i].Options?["properties"] is JObject properties && properties.Count > 0)
+                {
+                    var target = added[i].UINode.Tag ?? throw new McpException($"The points of {tool.Name} have no properties.");
+                    foreach (var property in properties)
+                        McpJson.Assign(target, property.Key, property.Value);
+                }
+
+                //Where a kart is put back to the road: it looks along the checkpoint, not always to the south.
+                if (points[i].Options?["rotation"] != null && kind.StartsWith("CubePathEditor") && GetMember(added[i], "ReturnPoint") is ITransformableObject back)
+                {
+                    back.Transform.Rotation = added[i].Transform.Rotation;
+                    back.Transform.UpdateMatrix(true);
+                }
+            }
+
             UpdateViewport();
 
             return new JObject()
@@ -472,6 +485,13 @@ namespace TrackStudio.Mcp
                 ["path"] = isRail ? NodeBrief(path.UINode, PathOf(path.UINode)) : NodeBrief(tool.Root, PathOf(tool.Root)),
                 ["points"] = new JArray(added.Select(x => NodeId(x.UINode))),
             };
+        }
+
+        //The materials of the models made from GIS data: Ground, Ground_01, Wall_1 and so on.
+        static int DefaultAttribute(string material)
+        {
+            string kind = material.Split('_')[0].ToLowerInvariant();
+            return kind == "ground" ? 8 : kind == "wall" || kind == "roof" ? 19 : 0;
         }
 
         static object ImportCollision(JObject args)
@@ -505,7 +525,7 @@ namespace TrackStudio.Mcp
             var used = new JObject();
             foreach (string name in entries.Keys.Cast<string>().ToList())
             {
-                int attribute = given[name] != null ? (int)given[name] : (name.Equals("Ground", StringComparison.OrdinalIgnoreCase) ? 8 : 0);
+                int attribute = given[name] != null ? (int)given[name] : DefaultAttribute(name);
                 McpJson.Assign(entries[name], "TypeID", attribute);
                 used[name] = attribute;
             }
@@ -519,7 +539,8 @@ namespace TrackStudio.Mcp
                 throw new McpException("The collision could not be made: " + string.Join(" ", log));
             }
 
-            Workspace.ActiveWorkspace.Resources.AddFile(collision);
+            //Not added to the files of the workspace: the course saves its collision itself, and as a file of its own
+            //it would open a second time with the project and cover the model.
             Call(collision, "UpdateCollisionFile", file);
             collision.CanSave = true;
             UpdateViewport();

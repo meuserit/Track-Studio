@@ -194,4 +194,8 @@
     <Folder Include="Lib\Presets\" />
     <Folder Include="User\MapObjArchives\" />
   </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="src\Mcp\Gis\GeoSources.json" LogicalName="GeoSources.json" />
+  </ItemGroup>
+
 </Project>

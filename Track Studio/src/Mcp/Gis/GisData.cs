@@ -153,6 +153,43 @@ namespace TrackStudio.Mcp.Gis
             return new[] { x * UnitsPerMeter, y * UnitsPerMeter, z * UnitsPerMeter };
         }
 
+        /// <summary>
+        /// The place that lies so many metres east (x) and south (z) of the origin.
+        /// </summary>
+        public GisPoint Unproject(double x, double z)
+        {
+            const double EARTH = 6378137.0;
+            return new GisPoint()
+            {
+                Lat = OriginLat - z / EARTH * 180 / Math.PI,
+                Lon = OriginLon + x / (EARTH * Math.Cos(OriginLat * Math.PI / 180)) * 180 / Math.PI,
+            };
+        }
+
+        /// <summary>
+        /// Adds points to the roads until none are further apart than this, so the roads can follow the land.
+        /// </summary>
+        public void Densify(double metres)
+        {
+            foreach (var road in Roads)
+            {
+                var points = new List<GisPoint>();
+                for (int i = 0; i < road.Points.Count; i++)
+                {
+                    if (i > 0)
+                    {
+                        var a = road.Points[i - 1];
+                        var b = road.Points[i];
+                        int parts = (int)Math.Ceiling(Distance(a, b) / metres - 0.01);
+                        for (int k = 1; k < parts; k++)
+                            points.Add(new GisPoint() { Lat = a.Lat + (b.Lat - a.Lat) * k / parts, Lon = a.Lon + (b.Lon - a.Lon) * k / parts });
+                    }
+                    points.Add(road.Points[i]);
+                }
+                road.Points = points;
+            }
+        }
+
         public static double Distance(GisPoint a, GisPoint b)
         {
             const double EARTH = 6371008.8;

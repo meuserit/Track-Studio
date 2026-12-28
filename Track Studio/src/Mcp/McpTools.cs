@@ -240,6 +240,7 @@ namespace TrackStudio.Mcp
 
             InitMapTools();
             InitGisTools();
+            InitGeoTools();
         }
 
         #region Basics

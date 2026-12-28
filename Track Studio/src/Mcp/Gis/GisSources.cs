@@ -14,9 +14,11 @@ namespace TrackStudio.Mcp.Gis
     /// <summary>
     /// Reads roads from OpenStreetMap (Overpass), from files and from web addresses.
     /// </summary>
-    public static class GisSources
+    public static partial class GisSources
     {
         public const string OVERPASS = "https://overpass-api.de/api/interpreter";
+        //Asked if the first cannot be reached or is too busy.
+        public const string OVERPASS_2 = "https://overpass.private.coffee/api/interpreter";
         public const string NOMINATIM = "https://nominatim.openstreetmap.org/search";
         public const string ELEVATION = "https://api.open-elevation.com/api/v1/lookup";
         public const string ELEVATION_2 = "https://api.opentopodata.org/v1/srtm30m";
@@ -28,19 +30,21 @@ namespace TrackStudio.Mcp.Gis
             "motorway_link", "trunk_link", "primary_link", "secondary_link", "tertiary_link",
         };
 
-        static readonly HttpClient Http = MakeClient();
+        internal static readonly HttpClient Http = MakeClient(180);
+        //For the files of the surveying offices: those of a city can have more than 100 MB.
+        internal static readonly HttpClient HttpFiles = MakeClient(1800);
 
-        static HttpClient MakeClient()
+        static HttpClient MakeClient(int seconds)
         {
-            var client = new HttpClient() { Timeout = TimeSpan.FromSeconds(180) };
+            var client = new HttpClient() { Timeout = TimeSpan.FromSeconds(seconds) };
             //The services ask for a name of the program. Nothing about the user is sent.
             client.DefaultRequestHeaders.UserAgent.ParseAdd("TrackStudio-MCP/1.0");
             return client;
         }
 
-        static string Number(double value) => value.ToString("0.#######", CultureInfo.InvariantCulture);
+        internal static string Number(double value) => value.ToString("0.#######", CultureInfo.InvariantCulture);
 
-        static string Get(string url)
+        internal static string Get(string url)
         {
             using (var response = Http.GetAsync(url).GetAwaiter().GetResult())
             {
@@ -51,18 +55,43 @@ namespace TrackStudio.Mcp.Gis
             }
         }
 
-        static string Post(string url, HttpContent content)
+        internal static string Post(string url, HttpContent content)
         {
-            using (var response = Http.PostAsync(url, content).GetAwaiter().GetResult())
+            byte[] sent = content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+            for (int attempt = 0; ; attempt++)
             {
-                string body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-                if (!response.IsSuccessStatusCode)
-                    throw new McpException($"{new Uri(url).Host} answered {(int)response.StatusCode} {response.ReasonPhrase}: {Short(body)}");
-                return body;
+                var again = new ByteArrayContent(sent);
+                again.Headers.ContentType = content.Headers.ContentType;
+                HttpResponseMessage answer;
+                try
+                {
+                    answer = Http.PostAsync(url, again).GetAwaiter().GetResult();
+                }
+                catch (HttpRequestException ex)
+                {
+                    if (attempt >= 1)
+                        throw new McpException($"{new Uri(url).Host} cannot be reached: {(ex.InnerException ?? ex).Message}");
+                    Thread.Sleep(2000);
+                    continue;
+                }
+                using (var response = answer)
+                {
+                    string body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                    if (response.IsSuccessStatusCode)
+                        return body;
+                    //The free servers are busy at times: wait as they ask, longer each time.
+                    int status = (int)response.StatusCode;
+                    if ((status == 429 || status == 504) && attempt < 3)
+                    {
+                        Thread.Sleep(4000 << attempt);
+                        continue;
+                    }
+                    throw new McpException($"{new Uri(url).Host} answered {status} {response.ReasonPhrase}: {Short(body)}");
+                }
             }
         }
 
-        static string Short(string text)
+        internal static string Short(string text)
         {
             text = (text ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
             return text.Length > 300 ? text.Substring(0, 300) + "..." : text;
@@ -102,10 +131,27 @@ namespace TrackStudio.Mcp.Gis
 
         public static List<GisRoad> Overpass(string query, string url)
         {
-            string body = Post(url ?? OVERPASS, new FormUrlEncodedContent(new[] { new KeyValuePair<string, string>("data", query) }));
+            return ParseOverpass(AskOverpass(query, url));
+        }
+
+        /// <summary>
+        /// The answer of an Overpass server: of the one given, else of the public ones.
+        /// </summary>
+        internal static JObject AskOverpass(string query, string url)
+        {
+            HttpContent Content() => new FormUrlEncodedContent(new[] { new KeyValuePair<string, string>("data", query) });
+            string body;
+            try
+            {
+                body = Post(url ?? OVERPASS, Content());
+            }
+            catch (McpException) when (url == null)
+            {
+                body = Post(OVERPASS_2, Content());
+            }
             if (!body.TrimStart().StartsWith("{"))
                 throw new McpException("Overpass did not answer with JSON: " + Short(body));
-            return ParseOverpass(JObject.Parse(body));
+            return JObject.Parse(body);
         }
 
         static GisRoad RoadOf(long id, Dictionary<string, string> tags, string fallbackKind)

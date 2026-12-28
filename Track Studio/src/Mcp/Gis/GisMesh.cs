@@ -14,6 +14,10 @@ namespace TrackStudio.Mcp.Gis
     {
         public string Material;
         public float[] Color;
+        /// <summary>The name of the texture. Parts of several materials can share one. Without a name it is made from the colour.</summary>
+        public string Texture;
+        /// <summary>The picture of the texture, else one of the colour is made.</summary>
+        public SixLabors.ImageSharp.Image<SixLabors.ImageSharp.PixelFormats.Rgba32> Image;
         public List<double[]> Positions = new List<double[]>();
         public List<double[]> TexCoords = new List<double[]>();
         public List<int> Indices = new List<int>();
@@ -23,6 +27,16 @@ namespace TrackStudio.Mcp.Gis
             Positions.Add(new[] { x, y, z });
             TexCoords.Add(new[] { u, v });
             return Positions.Count - 1;
+        }
+
+        /// <summary>
+        /// Adds a triangle that faces where its corners turn left.
+        /// </summary>
+        public void Face(int a, int b, int c)
+        {
+            Indices.Add(a);
+            Indices.Add(b);
+            Indices.Add(c);
         }
 
         /// <summary>
@@ -244,7 +258,7 @@ namespace TrackStudio.Mcp.Gis
             part.Triangle(middle, previous, first);
         }
 
-        public static string TextureName(GisMeshPart part) => "gis_" + part.Material.ToLowerInvariant();
+        public static string TextureName(GisMeshPart part) => part.Texture ?? "gis_" + part.Material.ToLowerInvariant();
 
         //A small texture of one colour with a little grain, so the surface does not look like plastic.
         static void WriteTexture(string path, float[] color)
@@ -265,6 +279,32 @@ namespace TrackStudio.Mcp.Gis
                 using (var stream = File.Create(path))
                     SixLabors.ImageSharp.ImageExtensions.SaveAsPng(image, stream);
             }
+        }
+
+        //The direction each point faces: that of the triangles around it, large ones counting more.
+        static double[][] Normals(GisMeshPart part)
+        {
+            var normals = new double[part.Positions.Count][];
+            for (int i = 0; i < normals.Length; i++)
+                normals[i] = new double[3];
+            for (int i = 0; i < part.Indices.Count; i += 3)
+            {
+                double[] a = part.Positions[part.Indices[i]], b = part.Positions[part.Indices[i + 1]], c = part.Positions[part.Indices[i + 2]];
+                double ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+                double nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+                for (int k = 0; k < 3; k++)
+                {
+                    var normal = normals[part.Indices[i + k]];
+                    normal[0] += nx; normal[1] += ny; normal[2] += nz;
+                }
+            }
+            foreach (var normal in normals)
+            {
+                double length = Math.Sqrt(Sq(normal[0]) + Sq(normal[1]) + Sq(normal[2]));
+                if (length < 1e-12) { normal[1] = 1; continue; }
+                normal[0] /= length; normal[1] /= length; normal[2] /= length;
+            }
+            return normals;
         }
 
         static string N(double value) => value.ToString("0.####", CultureInfo.InvariantCulture);
@@ -292,7 +332,7 @@ namespace TrackStudio.Mcp.Gis
                 {
                     if (piece == null || piece.Positions.Count > MAX_POINTS - 3)
                     {
-                        piece = new GisMeshPart() { Material = part.Material, Color = part.Color };
+                        piece = new GisMeshPart() { Material = part.Material, Color = part.Color, Texture = part.Texture, Image = part.Image };
                         map = new Dictionary<int, int>();
                         meshes.Add(piece);
                     }
@@ -320,11 +360,19 @@ namespace TrackStudio.Mcp.Gis
 
             var materials = meshes.GroupBy(m => m.Material).Select(g => g.First()).ToList();
             //Each material has a texture of its colour next to the model: the editor shows a material without texture in white.
+            var written = new HashSet<string>();
             x.AppendLine(" <library_images>");
             foreach (var m in materials)
             {
                 x.AppendLine($"  <image id=\"{m.Material}-img\" name=\"{TextureName(m)}\"><init_from>{TextureName(m)}.png</init_from></image>");
-                WriteTexture(Path.Combine(Path.GetDirectoryName(path), TextureName(m) + ".png"), m.Color);
+                if (!written.Add(TextureName(m)))
+                    continue;
+                string file = Path.Combine(Path.GetDirectoryName(path), TextureName(m) + ".png");
+                if (m.Image == null)
+                    WriteTexture(file, m.Color);
+                else
+                    using (var stream = File.Create(file))
+                        SixLabors.ImageSharp.ImageExtensions.SaveAsPng(m.Image, stream);
             }
             x.AppendLine(" </library_images>");
 
@@ -355,7 +403,7 @@ namespace TrackStudio.Mcp.Gis
                     "<param name=\"X\" type=\"float\"/><param name=\"Y\" type=\"float\"/><param name=\"Z\" type=\"float\"/></accessor></technique_common></source>");
 
                 x.Append($"   <source id=\"{id}-nrm\"><float_array id=\"{id}-nrm-array\" count=\"{n * 3}\">");
-                for (int k = 0; k < n; k++) x.Append("0 1 0 ");
+                foreach (var normal in Normals(m)) x.Append(N(normal[0])).Append(' ').Append(N(normal[1])).Append(' ').Append(N(normal[2])).Append(' ');
                 x.AppendLine($"</float_array><technique_common><accessor source=\"#{id}-nrm-array\" count=\"{n}\" stride=\"3\">" +
                     "<param name=\"X\" type=\"float\"/><param name=\"Y\" type=\"float\"/><param name=\"Z\" type=\"float\"/></accessor></technique_common></source>");
 
